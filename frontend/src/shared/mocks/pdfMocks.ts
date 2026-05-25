@@ -4,6 +4,8 @@ export const MOCK_PDF_JOB: PdfExtractionJob = {
   jobId: 'mock-job-1',
   filename: 'granada_turismo.pdf',
   status: 'done',
+  ocrEngine: 'pdfplumber',
+  errorMessage: null,
   pageCount: 12,
   processedAt: new Date().toISOString(),
   entities: [

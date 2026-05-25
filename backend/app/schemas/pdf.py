@@ -1,22 +1,14 @@
 from datetime import datetime
-from enum import Enum
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
 
-
-class EntityType(str, Enum):
-    LOCATION = "LOCATION"
-    MONUMENT = "MONUMENT"
-    PERSON = "PERSON"
-    DATE = "DATE"
-    ORGANIZATION = "ORGANIZATION"
-    EVENT = "EVENT"
+OcrEngine = Literal["auto", "tesseract", "vlm"]
 
 
 class ExtractedEntitySchema(BaseModel):
     id: str
-    type: EntityType
+    type: str
     value: str
     context: str
     confidence: float = Field(ge=0.0, le=1.0)
@@ -26,7 +18,9 @@ class ExtractedEntitySchema(BaseModel):
 class PdfJobResponse(BaseModel):
     job_id: str
     filename: str
-    status: str
+    status: str  # pending | processing | done | failed
+    ocr_engine: Optional[str] = None
+    error_message: Optional[str] = None
     entities: list[ExtractedEntitySchema] = []
     page_count: Optional[int] = None
     processed_at: Optional[datetime] = None

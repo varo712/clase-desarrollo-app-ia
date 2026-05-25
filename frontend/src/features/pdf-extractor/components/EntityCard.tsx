@@ -1,17 +1,21 @@
 import { Tag } from 'primereact/tag'
-import type { ExtractedEntity, EntityType } from '@/shared/types/pdf.types'
+import type { ExtractedEntity } from '@/shared/types/pdf.types'
 
 interface Props {
   entity: ExtractedEntity
 }
 
-const ENTITY_META: Record<EntityType, { label: string; severity: 'info' | 'success' | 'warning' | 'danger' | null }> = {
-  LOCATION: { label: 'Lugar', severity: 'info' },
-  MONUMENT: { label: 'Monumento', severity: 'success' },
-  PERSON: { label: 'Persona', severity: null },
-  DATE: { label: 'Fecha', severity: 'warning' },
-  ORGANIZATION: { label: 'Organización', severity: 'danger' },
-  EVENT: { label: 'Evento', severity: null },
+const SEVERITY_CYCLE: Array<'info' | 'success' | 'warning' | 'danger' | null> = [
+  'info',
+  'success',
+  'warning',
+  'danger',
+  null,
+]
+
+function getSeverity(type: string): 'info' | 'success' | 'warning' | 'danger' | null {
+  const hash = [...type].reduce((h, c) => ((h * 31 + c.charCodeAt(0)) & 0xffff), 0)
+  return SEVERITY_CYCLE[hash % SEVERITY_CYCLE.length]
 }
 
 function confidenceColor(c: number) {
@@ -21,12 +25,10 @@ function confidenceColor(c: number) {
 }
 
 export default function EntityCard({ entity }: Props) {
-  const meta = ENTITY_META[entity.type]
-
   return (
     <div className="bg-white border rounded-xl p-4 shadow-sm hover:shadow-md transition-shadow">
       <div className="flex items-start justify-between gap-2 mb-2">
-        <Tag value={meta.label} severity={meta.severity} />
+        <Tag value={entity.type} severity={getSeverity(entity.type)} />
         <span className={`text-sm font-semibold ${confidenceColor(entity.confidence)}`}>
           {Math.round(entity.confidence * 100)}%
         </span>

@@ -1,13 +1,21 @@
-import type { PdfExtractionJob } from '@/shared/types/pdf.types'
+import type { OcrEngine, PdfExtractionJob } from '@/shared/types/pdf.types'
+
+export interface ExtractParams {
+  file: File
+  entityTypes: string[]
+  ocrEngine: OcrEngine
+}
 
 function mapJob(data: Record<string, unknown>): PdfExtractionJob {
   return {
     jobId: data.job_id as string,
     filename: data.filename as string,
     status: data.status as PdfExtractionJob['status'],
+    ocrEngine: (data.ocr_engine as string | null) ?? null,
+    errorMessage: (data.error_message as string | null) ?? null,
     entities: ((data.entities as Array<Record<string, unknown>>) ?? []).map(e => ({
       id: e.id as string,
-      type: e.type as PdfExtractionJob['entities'][number]['type'],
+      type: e.type as string,
       value: e.value as string,
       context: e.context as string,
       confidence: e.confidence as number,
@@ -18,9 +26,11 @@ function mapJob(data: Record<string, unknown>): PdfExtractionJob {
   }
 }
 
-export async function extractEntities(file: File): Promise<PdfExtractionJob> {
+export async function extractEntities({ file, entityTypes, ocrEngine }: ExtractParams): Promise<PdfExtractionJob> {
   const formData = new FormData()
   formData.append('file', file)
+  formData.append('entity_types', JSON.stringify(entityTypes))
+  formData.append('ocr_engine', ocrEngine)
 
   const res = await fetch('/api/v1/pdf/extract', { method: 'POST', body: formData })
   if (!res.ok) throw new Error(`PDF extract error: ${res.statusText}`)

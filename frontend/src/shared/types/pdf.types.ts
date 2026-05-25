@@ -1,16 +1,12 @@
-export type EntityType =
-  | 'LOCATION'
-  | 'MONUMENT'
-  | 'PERSON'
-  | 'DATE'
-  | 'ORGANIZATION'
-  | 'EVENT'
+export type EntityType = string
 
-export type ExtractionStatus = 'idle' | 'uploading' | 'processing' | 'done' | 'error'
+export type OcrEngine = 'auto' | 'tesseract' | 'vlm'
+
+export type ExtractionStatus = 'idle' | 'uploading' | 'pending' | 'processing' | 'done' | 'error' | 'failed'
 
 export interface ExtractedEntity {
   id: string
-  type: EntityType
+  type: string
   value: string
   context: string
   confidence: number
@@ -21,6 +17,8 @@ export interface PdfExtractionJob {
   jobId: string
   filename: string
   status: ExtractionStatus
+  ocrEngine: string | null
+  errorMessage: string | null
   entities: ExtractedEntity[]
   pageCount: number | null
   processedAt: string | null

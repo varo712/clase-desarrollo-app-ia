@@ -1,11 +1,35 @@
-import { useMutation } from '@tanstack/react-query'
+import { useEffect } from 'react'
+import { useMutation, useQuery } from '@tanstack/react-query'
 import { useAppDispatch, useAppSelector } from '@/app/store'
-import { setJob, setStatus, setError } from '../store/pdfSlice'
-import { extractEntities } from '../api/pdfApi'
+import { setJob, setStatus, setError, setEntityTypes, setOcrEngine } from '../store/pdfSlice'
+import { extractEntities, getJob } from '../api/pdfApi'
+import type { OcrEngine } from '@/shared/types/pdf.types'
+
+const TERMINAL_STATUSES = new Set(['done', 'failed', 'error'])
 
 export function usePdfExtraction() {
   const dispatch = useAppDispatch()
-  const { job, status, entityFilter, error } = useAppSelector(s => s.pdf)
+  const { job, status, entityFilter, entityTypes, ocrEngine, error } = useAppSelector(s => s.pdf)
+
+  // Polling query — only active while job is in a non-terminal state
+  const isPolling = !!job && !TERMINAL_STATUSES.has(status)
+
+  const { data: polledJob } = useQuery({
+    queryKey: ['pdfJob', job?.jobId],
+    queryFn: () => getJob(job!.jobId),
+    enabled: isPolling,
+    refetchInterval: (query) => {
+      const s = query.state.data?.status
+      return s && TERMINAL_STATUSES.has(s) ? false : 2000
+    },
+  })
+
+  useEffect(() => {
+    if (!polledJob) return
+    dispatch(setJob(polledJob))
+    dispatch(setStatus(polledJob.status))
+    if (polledJob.errorMessage) dispatch(setError(polledJob.errorMessage))
+  }, [polledJob, dispatch])
 
   const mutation = useMutation({
     mutationFn: extractEntities,
@@ -13,7 +37,7 @@ export function usePdfExtraction() {
       dispatch(setStatus('uploading'))
       dispatch(setError(null))
     },
-    onSuccess: data => {
+    onSuccess: (data) => {
       dispatch(setJob(data))
       dispatch(setStatus(data.status))
     },
@@ -24,8 +48,27 @@ export function usePdfExtraction() {
   })
 
   function upload(file: File) {
-    mutation.mutate(file)
+    mutation.mutate({ file, entityTypes, ocrEngine })
   }
 
-  return { job, status, entityFilter, error, upload, isUploading: mutation.isPending }
+  function updateEntityTypes(types: string[]) {
+    dispatch(setEntityTypes(types))
+  }
+
+  function updateOcrEngine(engine: OcrEngine) {
+    dispatch(setOcrEngine(engine))
+  }
+
+  return {
+    job,
+    status,
+    entityFilter,
+    entityTypes,
+    ocrEngine,
+    error,
+    upload,
+    updateEntityTypes,
+    updateOcrEngine,
+    isUploading: mutation.isPending,
+  }
 }

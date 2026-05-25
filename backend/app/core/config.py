@@ -41,5 +41,9 @@ class Settings(BaseSettings):
     LANGFUSE_SECRET_KEY: str = ""
     LANGFUSE_BASE_URL: str = "https://cloud.langfuse.com"
 
+    # Phase 3 — PDF extraction
+    VLM_OCR_MODEL: str = "glm4v"
+    PDF_UPLOAD_DIR: str = "/tmp/tdai_uploads"
+
 
 settings = Settings()
