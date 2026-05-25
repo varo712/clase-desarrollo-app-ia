@@ -2,7 +2,7 @@
 
 Plataforma web de asistencia turística con tres módulos independientes: un chatbot agente con herramientas de búsqueda, un extractor de entidades nombradas desde PDFs y un dashboard interactivo para datos CSV.
 
-**Fase 2 completada:** agente Chat real operativo (LangGraph + LangChain v1) y extractor PDF real con OCR y entidades configurables. Dashboard sigue usando mocks.
+**Fase 2 completada:** agente Chat real (LangGraph + LangChain v1), extractor PDF con OCR y entidades configurables, y dashboard con parseo pandas y generación de gráficas por LLM.
 
 ---
 
@@ -12,19 +12,21 @@ Plataforma web de asistencia turística con tres módulos independientes: un cha
 |--------|------|-------------|
 | **Chat Agente** | `/chat` | Chatbot conversacional que puede consultar el tiempo, buscar en internet, buscar vuelos/hoteles y recuperar FAQs de monumentos desde una base de datos vectorial |
 | **Extractor PDF** | `/pdf` | Sube un PDF, define los tipos de entidad que quieres extraer y obtén los resultados. Detecta texto extraíble (pdfplumber) o usa OCR (Tesseract / VLM vía Ollama) para documentos escaneados |
-| **Dashboard CSV** | `/dashboard` | Sube un CSV y genera gráficas interactivas configurables (barras, líneas, pastel, dispersión, área) |
+| **Dashboard CSV** | `/dashboard` | Sube un CSV (configura separador, encoding y comillas), describe la gráfica en lenguaje natural y el LLM genera la configuración. Refinamiento manual con filtros y agregaciones |
 
 ---
 
 ## Stack tecnológico
 
-**Frontend:** React 18 · TypeScript strict · Vite · TanStack Router · TanStack Query v5 · Redux Toolkit · PrimeReact · TailwindCSS · PapaParse
+**Frontend:** React 18 · TypeScript strict · Vite · TanStack Router · TanStack Query v5 · Redux Toolkit · PrimeReact · TailwindCSS
 
-**Backend:** FastAPI · Pydantic v2 · SQLAlchemy 2 async · Alembic · Celery 5 · Python 3.12+
+**Backend:** FastAPI · Pydantic v2 · SQLAlchemy 2 async · Alembic · Celery 5 · pandas · Python 3.12+
 
 **Infraestructura:** PostgreSQL 16 · Valkey 9 (Redis-compatible) · ChromaDB · Ollama
 
 **OCR:** pdfplumber · Tesseract (pytesseract + pdf2image) · modelos VLM multimodales vía Ollama
+
+**CSV:** pandas · chardet (detección automática de encoding)
 
 ---
 
@@ -194,8 +196,10 @@ GET  /api/v1/chat/sessions/{id}        # Recupera historial de sesión
 POST /api/v1/pdf/extract               # Sube PDF con lista de entity_types y ocr_engine; devuelve job_id (HTTP 202)
 GET  /api/v1/pdf/{job_id}              # Consulta estado del job (pending → processing → done/failed)
 
-POST /api/v1/dashboard/parse           # Sube CSV e infiere columnas
-GET  /api/v1/dashboard/datasets/{id}   # Recupera dataset persistido
+POST /api/v1/dashboard/parse           # Sube CSV con opciones de parseo; devuelve columnas + preview
+GET  /api/v1/dashboard/datasets/{id}   # Recupera metadata del dataset
+POST /api/v1/dashboard/generate-chart  # Genera ChartSpec con LLM a partir de prompt + ejecuta
+POST /api/v1/dashboard/chart-data      # Recomputa datos con ChartSpec manual (refinamiento)
 ```
 
 ---
@@ -244,11 +248,36 @@ ollama pull glm4v   # o el modelo configurado en VLM_OCR_MODEL
 
 ---
 
+## Dashboard CSV — funcionamiento
+
+El módulo `/dashboard` procesa el CSV íntegramente en el backend con pandas. El DataFrame original nunca se modifica; todos los filtros y agregaciones operan sobre una copia.
+
+### Flujo
+
+1. **Subida**: el usuario elige separador, encoding y comilla antes de soltar el archivo. El backend detecta automáticamente si se selecciona `auto` (chardet para encoding, `csv.Sniffer` para separador).
+2. **Prompt IA**: el usuario describe la gráfica en lenguaje natural. El LLM devuelve un `ChartSpec` JSON que el backend valida y ejecuta inmediatamente.
+3. **Refinamiento manual**: el panel `Configurar gráfica` se pre-rellena con la propuesta del LLM y permite ajustar tipo, ejes, agrupación, agregación y filtros.
+
+### Filtros soportados
+
+| Operador | Descripción |
+|----------|-------------|
+| `equals` / `not_equals` | Igualdad exacta (numérica o texto) |
+| `gt` / `lt` / `gte` / `lte` | Comparación numérica |
+| `between` | Rango numérico inclusivo |
+| `contains` | Búsqueda de subcadena (insensible a mayúsculas) |
+
+### Agregaciones soportadas
+
+`sum` · `avg` · `count` · `min` · `max` · `none` (sin agregar)
+
+---
+
 ## Roadmap
 
 - **Fase 1:** Mock-first — interfaces completas con datos simulados ✅
 - **Fase 2 chat:** Agente real (LangGraph + LangChain v1), cuatro herramientas, ChromaDB RAG ✅
 - **Fase 2 PDF:** Extractor real con pdfplumber / Tesseract / VLM, Celery async, tipos configurables ✅
-- **Fase 2 Dashboard:** Extracción y persistencia de datasets CSV
+- **Fase 2 Dashboard:** Parseo pandas, generación de gráficas con LLM, filtros y agregaciones ✅
 - **Fase 3:** Authentik (OIDC), Traefik (TLS), NGINX (load balancer)
 - **Fase 4:** Tests (Vitest + pytest), OpenTelemetry, logging estructurado
