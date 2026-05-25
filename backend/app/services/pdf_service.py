@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import logging
+import re
 from typing import Literal
 
 import httpx
@@ -123,12 +125,16 @@ _SYSTEM_PROMPT = """\
 Eres un asistente preciso de extracción de entidades.
 Dado un texto de documento y una lista de tipos de entidad, extrae todas las instancias encontradas.
 
+Responde ÚNICAMENTE con un objeto JSON válido con esta estructura, sin texto adicional:
+{{"entities": [{{"type": "...", "value": "...", "context": "...", "confidence": 0.95,
+"page_number": 1}}]}}
+
 Reglas:
 - Extrae solo entidades que coincidan exactamente con los tipos dados.
 - Usa el nombre exacto del tipo tal como aparece en la lista proporcionada.
 - Mantén el contexto en la frase o fragmento que contiene la entidad (máx. 200 caracteres).
 - Asigna confianza 0.0–1.0 según tu certeza.
-- Si no encuentras entidades de un tipo, no inventes ninguna.
+- Si no encuentras entidades de ningún tipo, devuelve: {{"entities": []}}
 - No repitas la misma combinación entidad+tipo en la misma página."""
 
 _HUMAN_TEMPLATE = """\
@@ -137,7 +143,7 @@ Tipos de entidad a extraer: {entity_types}
 Páginas del documento:
 {page_texts}
 
-Extrae todas las instancias de los tipos indicados."""
+Responde solo con el JSON. No incluyas explicaciones ni bloques de código."""
 
 
 class _EntityInstance(BaseModel):
@@ -156,6 +162,27 @@ def _build_page_block(pages: list[tuple[int, str]]) -> str:
     return "\n\n".join(f"--- Página {num} ---\n{text}" for num, text in pages)
 
 
+_FENCE_RE = re.compile(r"^```(?:json)?\s*\n?(.*?)\n?```\s*$", re.DOTALL)
+
+
+def _parse_llm_json(raw: str) -> _ExtractionResult:
+    """
+    Parse the LLM response into _ExtractionResult.
+    Handles models that wrap output in ```json ... ``` fences,
+    and models that return a bare array instead of {"entities": [...]}.
+    """
+    text = raw.strip()
+    m = _FENCE_RE.match(text)
+    if m:
+        text = m.group(1).strip()
+
+    data = json.loads(text)
+    # Some models return a bare array instead of {"entities": [...]}
+    if isinstance(data, list):
+        data = {"entities": data}
+    return _ExtractionResult.model_validate(data)
+
+
 def extract_entities_with_llm(
     pages: list[tuple[int, str]],
     entity_types: list[str],
@@ -171,11 +198,10 @@ def extract_entities_with_llm(
         model=settings.LLM_MODEL_NAME,
         temperature=0.0,
     )
-    structured_llm = llm.with_structured_output(_ExtractionResult)
     prompt = ChatPromptTemplate.from_messages(
         [("system", _SYSTEM_PROMPT), ("human", _HUMAN_TEMPLATE)]
     )
-    chain = prompt | structured_llm
+    chain = prompt | llm  # plain string output — parsed manually below
 
     batch_size = 5
     all_entities: list[dict] = []
@@ -184,12 +210,13 @@ def extract_entities_with_llm(
         batch = pages[batch_start : batch_start + batch_size]
         page_block = _build_page_block(batch)
         try:
-            result: _ExtractionResult = chain.invoke(  # type: ignore[assignment]
+            response = chain.invoke(
                 {
                     "entity_types": ", ".join(entity_types),
                     "page_texts": page_block,
                 }
             )
+            result = _parse_llm_json(response.content)  # type: ignore[union-attr]
             for e in result.entities:
                 all_entities.append(e.model_dump())
         except Exception:

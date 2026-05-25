@@ -14,4 +14,5 @@ celery_app.conf.update(
     accept_content=["json"],
     timezone="Europe/Madrid",
     enable_utc=True,
+    include=["app.tasks.pdf_tasks"],
 )
