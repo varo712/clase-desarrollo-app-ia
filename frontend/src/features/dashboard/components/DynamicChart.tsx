@@ -1,11 +1,10 @@
-import { useRef, useMemo } from 'react'
+import { useRef } from 'react'
 import { Chart } from 'primereact/chart'
 import { Button } from 'primereact/button'
-import type { ChartConfig, CsvDataset } from '@/shared/types/dashboard.types'
+import type { ChartDataResponse } from '@/shared/types/dashboard.types'
 
 interface Props {
-  dataset: CsvDataset
-  config: ChartConfig
+  chartData: ChartDataResponse
 }
 
 const PALETTE = [
@@ -13,74 +12,40 @@ const PALETTE = [
   '#ec4899', '#14b8a6', '#f97316', '#06b6d4', '#84cc16',
 ]
 
-export default function DynamicChart({ dataset, config }: Props) {
+export default function DynamicChart({ chartData }: Props) {
   const chartRef = useRef<Chart>(null)
+  const { spec, labels, datasets } = chartData
 
-  const chartData = useMemo(() => {
-    const rows = dataset.rows
+  const chartType = spec.type === 'area' ? 'line' : spec.type
 
-    if (config.groupBy) {
-      const groups = [...new Set(rows.map(r => r[config.groupBy!]))].filter(Boolean)
-      const labels = [...new Set(rows.map(r => r[config.xAxis]))].filter(Boolean)
-
-      const datasets = groups.map((group, idx) => {
-        const data = labels.map(label => {
-          const matching = rows.filter(r => r[config.xAxis] === label && r[config.groupBy!] === group)
-          const sum = matching.reduce((acc, r) => acc + (parseFloat(r[config.yAxis]) || 0), 0)
-          return matching.length > 0 ? sum / matching.length : 0
-        })
-        return { label: group, data, backgroundColor: PALETTE[idx % PALETTE.length], borderColor: PALETTE[idx % PALETTE.length] }
-      })
-
-      return { labels, datasets }
-    }
-
-    const grouped: Record<string, number[]> = {}
-    rows.forEach(r => {
-      const key = r[config.xAxis]
-      if (!key) return
-      if (!grouped[key]) grouped[key] = []
-      const val = parseFloat(r[config.yAxis])
-      if (!isNaN(val)) grouped[key].push(val)
-    })
-
-    const labels = Object.keys(grouped)
-    const data = labels.map(k => {
-      const vals = grouped[k]
-      return vals.reduce((a, b) => a + b, 0) / vals.length
-    })
-
-    return {
-      labels,
-      datasets: [
-        {
-          label: config.yAxis,
-          data,
-          backgroundColor: PALETTE,
-          borderColor: PALETTE[0],
-          fill: config.type === 'area',
-          tension: 0.4,
-        },
-      ],
-    }
-  }, [dataset, config])
-
-  const chartType = config.type === 'area' ? 'line' : config.type === 'scatter' ? 'scatter' : config.type
+  const data = {
+    labels,
+    datasets: datasets.map((ds, idx) => ({
+      label: ds.label,
+      data: ds.data,
+      backgroundColor: chartType === 'pie' ? PALETTE : PALETTE[idx % PALETTE.length],
+      borderColor: PALETTE[idx % PALETTE.length],
+      fill: spec.type === 'area',
+      tension: 0.4,
+    })),
+  }
 
   const options = {
     responsive: true,
     maintainAspectRatio: true,
     plugins: {
       legend: { position: 'top' as const },
-      title: { display: !!config.title, text: config.title },
+      title: { display: !!spec.title, text: spec.title },
     },
   }
 
   function downloadPng() {
-    const canvas = (chartRef.current as unknown as { getChart?: () => { toBase64Image: () => string } })?.getChart?.()
+    const canvas = (
+      chartRef.current as unknown as { getChart?: () => { toBase64Image: () => string } }
+    )?.getChart?.()
     if (!canvas) return
     const link = document.createElement('a')
-    link.download = `${config.title || 'grafica'}.png`
+    link.download = `${spec.title || 'grafica'}.png`
     link.href = canvas.toBase64Image()
     link.click()
   }
@@ -88,10 +53,15 @@ export default function DynamicChart({ dataset, config }: Props) {
   return (
     <div className="bg-white border rounded-xl p-5 space-y-3">
       <div className="flex items-center justify-between">
-        <h3 className="font-semibold text-gray-700">{config.title || `${config.yAxis} por ${config.xAxis}`}</h3>
+        <div>
+          <h3 className="font-semibold text-gray-700">
+            {spec.title || `${spec.yAxis} por ${spec.xAxis}`}
+          </h3>
+          <p className="text-xs text-gray-400 mt-0.5">{chartData.rowsAfterFilter} filas</p>
+        </div>
         <Button icon="pi pi-download" label="PNG" text onClick={downloadPng} />
       </div>
-      <Chart ref={chartRef} type={chartType} data={chartData} options={options} />
+      <Chart ref={chartRef} type={chartType} data={data} options={options} />
     </div>
   )
 }

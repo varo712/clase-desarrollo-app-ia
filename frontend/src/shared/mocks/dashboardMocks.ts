@@ -32,5 +32,7 @@ export const MOCK_DATASET: CsvDataset = {
     { name: 'valoracion_media', type: 'numeric', sampleValues: ['4.2', '4.5', '3.9', '4.7', '4.1'] },
     { name: 'tipo_turismo', type: 'categorical', sampleValues: ['cultural', 'playa', 'rural', 'gastronómico', 'cultural'] },
   ],
-  rows: generateRows(),
+  previewRows: generateRows(),
+  detectedSeparator: ',',
+  detectedEncoding: 'utf-8',
 }
