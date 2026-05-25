@@ -9,7 +9,15 @@ from app.core.config import settings
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    yield
+    if not settings.USE_MOCKS:
+        from app.agents.checkpointer import get_checkpointer
+
+        async with get_checkpointer() as saver:
+            app.state.checkpointer = saver
+            yield
+    else:
+        app.state.checkpointer = None
+        yield
 
 
 app = FastAPI(

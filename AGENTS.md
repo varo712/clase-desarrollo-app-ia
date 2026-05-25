@@ -66,14 +66,20 @@ Plataforma web de asistencia turística con tres módulos completamente independ
 | **Alembic** | Migraciones de esquema de BD |
 | **Celery 5** | Cola de tareas asíncronas |
 | **Valkey 9** | Broker y backend de Celery (sustituye a Redis completamente) |
+| **LangChain v1** | Framework de orquestación LLM; `create_react_agent` para el chat |
+| **LangGraph** | Motor de grafos de agentes; `AsyncPostgresSaver` para memoria persistente |
+| **langchain-openai** | Adaptador LLM y embeddings para proveedores OpenAI-compatibles |
+| **langchain-chroma** | Integración ChromaDB para búsqueda vectorial (RAG) |
+| **langchain-tavily** | Herramienta de búsqueda web (requiere `TAVILY_API_KEY`) |
+| **httpx** | Cliente HTTP async para herramientas (Open-Meteo, Amadeus) |
 
 ### Bases de datos
 
 | Sistema | Uso | Puerto por defecto |
 |---|---|---|
-| **PostgreSQL 16** | Persistencia relacional (historial de chats, extracciones PDF) | `5432` |
+| **PostgreSQL 16** | Estado del agente (LangGraph checkpointer), extracciones PDF | `5432` |
 | **Valkey 9** | Caché L2, sesiones, rate-limiting y broker/backend de Celery | `6379` |
-| **ChromaDB** | Base de datos vectorial para FAQs turísticas | `8000` |
+| **ChromaDB** | Base de datos vectorial para FAQs turísticas (volumen persistente) | `8000` |
 
 ### Infraestructura
 
@@ -189,40 +195,64 @@ Plataforma web de asistencia turística con tres módulos completamente independ
 
 ---
 
-## 4. Fase actual: Mock-first
+## 4. Fases y estado actual
 
-### Reglas críticas para esta fase
+### Chat — Fase 2 completada (`USE_MOCKS=false`)
 
-- **No implementar** integraciones reales con APIs externas (clima, búsqueda web, scraping, LLMs).
-- **No conectar** la aplicación a ChromaDB, PostgreSQL ni Valkey desde el código de negocio — solo arrancarlos vía `docker-compose.yml`.
-- **No implementar** lógica de agente real en `agents/travel_agent.py`; debe permanecer como stub que eleva `NotImplementedError`.
-- **Sí implementar** todas las interfaces de usuario, tipos TypeScript y contratos de API (schemas Pydantic) completos y definitivos.
-- **Sí implementar** todos los endpoints FastAPI, delegando a los servicios `mock_*_service.py`.
-- Los mocks deben ser **realistas y variados**: al menos 5 respuestas distintas por módulo, no un único objeto repetido.
-- Los servicios mock deben simular latencia con un pequeño delay asíncrono.
+El módulo `/chat` tiene implementación real con LangGraph + LangChain v1. Las herramientas usan APIs externas reales. El estado de conversación persiste en PostgreSQL vía `AsyncPostgresSaver`.
+
+### PDF y Dashboard — todavía en Mock-first
+
+Los módulos `/pdf` y `/dashboard` siguen usando sus servicios `mock_*_service.py`. No implementar lógica real hasta que se indique explícitamente.
 
 ### Flag de mock
 
-`backend/app/core/config.py` expone el flag `USE_MOCKS: bool`, controlado por la variable de entorno `USE_MOCKS`. Cuando vale `True`, los routers delegan en los servicios `mock_*`. Cuando vale `False`, deben delegar en la implementación real (que en esta fase todavía no existe, por lo que se eleva `NotImplementedError`).
+`backend/app/core/config.py` expone `USE_MOCKS: bool` (env var `USE_MOCKS`):
+- `USE_MOCKS=true` → routers delegan en `mock_*_service.py` para todos los módulos.
+- `USE_MOCKS=false` → chat usa el agente real; PDF y dashboard devuelven 501.
 
 ### Principio de sustitución
 
-Los ficheros `*Api.ts` del frontend **siempre** llaman a las URLs del backend (`/api/v1/...`). Nunca importan los mocks directamente. El backend es quien sirve los datos mockeados. Esto garantiza que, cuando se implemente la lógica real, el frontend no necesite cambios.
+Los ficheros `*Api.ts` del frontend **siempre** llaman a las URLs del backend (`/api/v1/...`). El contrato HTTP es estable — el frontend no necesitó cambios al activar el agente real.
 
 ---
 
 ## 5. Módulo Chat
 
-### Responsabilidad
+### Estado: Fase 2 implementada
 
-Interfaz de conversación con un agente de viajes. El agente puede invocar cuatro herramientas:
+El agente real está operativo con `USE_MOCKS=false`. El mock sigue disponible con `USE_MOCKS=true` (útil para desarrollo offline).
 
-| Herramienta | Descripción | Icono / Color |
-|---|---|---|
-| `weather_search` | Consulta el tiempo atmosférico en una ciudad | ☁️ azul |
-| `web_search` | Búsqueda general en internet | 🔍 gris |
-| `travel_search` | Consulta webs de viajes (vuelos, hoteles, experiencias) | ✈️ verde |
-| `faq_vector_search` | Recupera FAQs de monumentos y destinos desde ChromaDB | 🏛️ ámbar |
+### Arquitectura del agente
+
+- **Framework**: LangChain v1 `create_react_agent` (LangGraph bajo el capó).
+- **LLM**: cualquier proveedor OpenAI-compatible configurado vía `LLM_BASE_URL` / `LLM_MODEL_NAME` / `LLM_API_KEY`.
+- **Memoria**: `AsyncPostgresSaver` de `langgraph-checkpoint-postgres`. El `thread_id` equivale al `session_id` de la sesión. El estado persiste en la misma base de datos PostgreSQL.
+- **Duración de herramientas**: decorador `@timed_tool` en `app/agents/tools/_instrument.py` mide tiempos via `ContextVar` para exponer `duration_ms` en la respuesta.
+
+### Herramientas
+
+| Herramienta | Proveedor | Icono / Color | Config necesaria |
+|---|---|---|---|
+| `weather_search` | Open-Meteo (sin clave) | ☁️ azul | — |
+| `web_search` | Tavily | 🔍 gris | `TAVILY_API_KEY` |
+| `travel_search` | Amadeus self-service | ✈️ verde | `AMADEUS_API_KEY` + `AMADEUS_API_SECRET` |
+| `faq_vector_search` | ChromaDB + embeddings | 🏛️ ámbar | `EMBEDDING_*` vars; ejecutar `seed_faqs.py` |
+
+### Ficheros del agente (`backend/app/agents/`)
+
+| Fichero | Descripción |
+|---|---|
+| `llm.py` | Instancia `ChatOpenAI` con las vars `LLM_*` |
+| `embeddings.py` | Instancia `OpenAIEmbeddings` con las vars `EMBEDDING_*` |
+| `checkpointer.py` | `get_checkpointer()` context manager → `AsyncPostgresSaver` |
+| `vectorstore.py` | `get_vectorstore()` → cliente Chroma con la colección configurada |
+| `travel_agent.py` | `build_agent(checkpointer)` → agente compilado listo para `ainvoke` |
+| `tools/faq.py` | Tool `faq_vector_search` — RAG contra ChromaDB |
+| `tools/weather.py` | Tool `weather_search` — Open-Meteo geocoding + forecast |
+| `tools/web.py` | Tool `web_search` — Tavily, con fallback si no hay clave |
+| `tools/travel.py` | Tool `travel_search` — Amadeus flight offers, con token cache |
+| `tools/_instrument.py` | Decorador `@timed_tool` para medir duración de cada tool call |
 
 ### Tipos (`chat.types.ts`)
 
@@ -395,13 +425,25 @@ Configura `AsyncEngine` de SQLAlchemy con la `DATABASE_URL` de settings. Expone 
 
 Incluye los tres sub-routers (`chat`, `pdf`, `dashboard`) con sus prefijos y tags correspondientes. Prefijo global de la aplicación: `/api/v1`.
 
-### `app/agents/travel_agent.py`
+### `app/agents/`
 
-Stub. Su función principal (`run`) recibe el payload de chat y eleva `NotImplementedError` con un mensaje claro. Este fichero no debe tener lógica real en esta fase.
+- `travel_agent.py`: función `build_agent(checkpointer)` que devuelve un agente compilado vía `create_react_agent`. **No** es un stub — tiene implementación real.
+- `llm.py`: `get_chat_model()` → `ChatOpenAI` con las vars `LLM_*`.
+- `embeddings.py`: `get_embeddings()` → `OpenAIEmbeddings` con las vars `EMBEDDING_*`.
+- `checkpointer.py`: `get_checkpointer()` → context manager que abre un `AsyncPostgresSaver`.
+- `vectorstore.py`: `get_vectorstore()` → `Chroma` conectada al servidor ChromaDB.
+- `tools/faq.py`, `tools/weather.py`, `tools/web.py`, `tools/travel.py`: las cuatro herramientas del agente.
+- `tools/_instrument.py`: decorador `@timed_tool` para medir duración via `ContextVar`.
 
-### `app/services/mock_*_service.py`
+### `app/services/`
 
-Cada servicio mock implementa la misma firma que el servicio real tendrá en el futuro. Devuelve datos estáticos variados y simula latencia con un delay asíncrono. Si `USE_MOCKS=False`, eleva `NotImplementedError`.
+- `mock_*_service.py`: servicios mock para PDF y Dashboard (y chat con `USE_MOCKS=true`). Devuelven datos estáticos con latencia simulada.
+- `chat_service.py`: servicio real de chat. Invoca el agente LangGraph, extrae `ToolCallSchema` de los registros de `_instrument.py`, y reconstruye el historial desde el checkpointer para el endpoint `GET /sessions`.
+
+### `app/models/`
+
+- ~~`chat.py`~~: eliminado. El historial de chat lo gestiona el checkpointer de LangGraph directamente en PostgreSQL.
+- `pdf_extraction.py`: modelos `PdfJob` y `ExtractedEntity` (SQLAlchemy).
 
 ### `app/tasks/celery_app.py`
 
@@ -436,7 +478,13 @@ Traefik, NGINX y Authentik se configuran en una fase posterior de infraestructur
 
 ### `.env.example`
 
-Debe incluir todas las variables listadas en `config.py` con valores de desarrollo seguros. Las variables sensibles deben tener el valor `changeme` o estar vacías con comentario indicativo. Las URLs de Valkey siguen el esquema `redis://` (Valkey es compatible con el protocolo Redis): base de datos 0 para caché, base de datos 1 para broker de Celery y base de datos 2 para el backend de resultados de Celery. Incluir también las variables de prefijo `VITE_` para el frontend.
+Incluye todas las variables de `config.py`. Grupo por grupo:
+- Infraestructura básica: `DATABASE_URL`, `REDIS_URL`, `CELERY_*`, `CHROMA_HOST`, `CHROMA_PORT`.
+- Agente LLM: `LLM_BASE_URL`, `LLM_MODEL_NAME`, `LLM_API_KEY`, `LLM_TEMPERATURE`.
+- Embeddings: `EMBEDDING_BASE_URL`, `EMBEDDING_MODEL_NAME`, `EMBEDDING_API_KEY`.
+- RAG: `CHROMA_COLLECTION` (default `tourism_faqs`), `RAG_TOP_K` (default 4).
+- Herramientas: `TAVILY_API_KEY`, `AMADEUS_API_KEY`, `AMADEUS_API_SECRET`.
+- Frontend: `VITE_API_BASE_URL`.
 
 ### Comandos de desarrollo
 
@@ -449,13 +497,18 @@ Debe incluir todas las variables listadas en `config.py` con valores de desarrol
 
 **Backend:**
 - `uv sync` para instalar dependencias de `pyproject.toml`.
-- `uv run uvicorn app.main:app --reload --port 8080` para el servidor de desarrollo.
-- `uv run celery -A app.tasks.celery_app worker --loglevel=info` para el worker de Celery.
 - `uv run alembic upgrade head` para aplicar migraciones.
+- `uv run python -m scripts.setup_checkpointer` para crear las tablas de LangGraph (una sola vez).
+- `uv run python -m scripts.seed_faqs` para poblar la colección ChromaDB con FAQs turísticas.
+- `USE_MOCKS=false uv run uvicorn app.main:app --reload --port 8080` para el servidor con el agente real.
+- `uv run celery -A app.tasks.celery_app worker --loglevel=info` para el worker de Celery.
 
 **Infraestructura:**
 - `docker compose up -d` para levantar todos los servicios.
 - `docker compose down -v` para parar y limpiar volúmenes.
+
+**Agente (scripts de utilidad):**
+- `USE_MOCKS=false uv run python -m scripts.smoke_agent` para probar el agente directamente sin HTTP.
 
 ---
 
@@ -589,21 +642,20 @@ El usuario arrastra un CSV → `useCsvParse` lo parsea localmente con PapaParse 
 
 ---
 
-## 16. Roadmap de fases futuras
+## 16. Roadmap
 
-Los elementos siguientes están **fuera del scope actual**. No implementar hasta que se indique explícitamente.
+### Fase 2 — Agente Chat (completada)
 
-### Fase 2 — Agente real
-
-- [ ] Implementar `agents/travel_agent.py` con framework de agentes (LangGraph, LlamaIndex u otro por decidir)
-- [ ] Tool `weather_search`: integrar OpenWeatherMap API o similar
-- [ ] Tool `web_search`: integrar Tavily, Brave Search o SerpAPI
-- [ ] Tool `travel_search`: API o scraping de Booking, Skyscanner o similar
-- [ ] Tool `faq_vector_search`: generación de embeddings + consultas de similaridad en ChromaDB
+- [x] Implementar `agents/travel_agent.py` con LangChain v1 `create_react_agent` + LangGraph
+- [x] Tool `weather_search`: Open-Meteo (sin clave)
+- [x] Tool `web_search`: Tavily
+- [x] Tool `travel_search`: Amadeus self-service API
+- [x] Tool `faq_vector_search`: embeddings + ChromaDB RAG
+- [x] Memoria persistente vía `AsyncPostgresSaver` (LangGraph checkpointer)
 - [ ] Streaming de respuestas vía SSE en `/api/v1/chat/stream`
 - [ ] Adaptar `useChat.ts` para consumir SSE con `fetchEventSource`
 
-### Fase 2 — Extracción PDF real
+### Fase 2 — Extracción PDF real (pendiente)
 
 - [ ] Extracción de texto del PDF con `pdfminer` o `pypdf`
 - [ ] Llamada a LLM con prompt de NER estructurado para identificar entidades
@@ -611,7 +663,7 @@ Los elementos siguientes están **fuera del scope actual**. No implementar hasta
 - [ ] Persistencia de jobs y entidades en PostgreSQL
 - [ ] Activar polling real en `usePdfExtraction`
 
-### Fase 2 — Dashboard real
+### Fase 2 — Dashboard real (pendiente)
 
 - [ ] Persistencia de datasets en PostgreSQL
 - [ ] Análisis estadístico automático de columnas en el backend
@@ -621,7 +673,6 @@ Los elementos siguientes están **fuera del scope actual**. No implementar hasta
 - [ ] Configurar Authentik: application, provider OAuth2, scopes y middleware JWT en FastAPI
 - [ ] Configurar Traefik: certificados TLS y routing por host/path
 - [ ] Configurar NGINX como load balancer interno para réplicas de FastAPI
-- [ ] Migraciones Alembic iniciales para los modelos de chat y pdf_extraction
 - [ ] Pipeline CI/CD (GitHub Actions o GitLab CI)
 
 ### Fase 4 — Calidad y observabilidad
@@ -633,4 +684,4 @@ Los elementos siguientes están **fuera del scope actual**. No implementar hasta
 
 ---
 
-*Generado en la fase mock-first del proyecto — v0.1.0*
+*Fase 2 chat completada — v0.2.0*

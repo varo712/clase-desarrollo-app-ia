@@ -29,6 +29,27 @@ services:
     image: chromadb/chroma:latest
     ports:
       - "8000:8000"
+    volumes:
+      - chroma_data:/data
+
+  ollama:
+    image: ollama/ollama:latest
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    environment:
+      - OLLAMA_API_KEY=${OLLAMA_API_KEY}
+    # Uncomment to enable NVIDIA GPU support:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
 
 volumes:
   postgres_data:
+  chroma_data:
+  ollama_data:

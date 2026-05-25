@@ -2,7 +2,7 @@
 
 Plataforma web de asistencia turística con tres módulos independientes: un chatbot agente con herramientas de búsqueda, un extractor de entidades nombradas desde PDFs y un dashboard interactivo para datos CSV.
 
-**Estado actual: fase mock-first** — todas las interfaces están implementadas y funcionales contra servicios mock; la integración real con LLMs y APIs externas se implementará en la fase 2.
+**Fase 2 completada para el módulo Chat** — el agente real está operativo con LangGraph + LangChain v1. PDF y Dashboard siguen usando mocks.
 
 ---
 
@@ -48,12 +48,17 @@ Levanta PostgreSQL (`:5432`), Valkey (`:6379`) y ChromaDB (`:8000`).
 
 ```bash
 cd backend
-cp ../.env.example .env   # ajusta si es necesario
+cp ../.env.example .env   # edita LLM_*, EMBEDDING_*, TAVILY_API_KEY, AMADEUS_API_*
 uv sync
-uv run uvicorn app.main:app --reload --port 8080
+uv run alembic upgrade head
+uv run python -m scripts.setup_checkpointer   # crea tablas de LangGraph (una vez)
+uv run python -m scripts.seed_faqs            # puebla ChromaDB con FAQs turísticas (una vez)
+USE_MOCKS=false uv run uvicorn app.main:app --reload --port 8080
 ```
 
 API disponible en `http://localhost:8080`. Documentación interactiva en `http://localhost:8080/docs`.
+
+> Para desarrollo offline o sin claves de API, usa `USE_MOCKS=true` (valor por defecto).
 
 ### 3. Frontend
 
@@ -69,15 +74,24 @@ Aplicación disponible en `http://localhost:5173`. Las llamadas a `/api` se redi
 
 ## Variables de entorno
 
-Copia `.env.example` a `backend/.env`. Las variables principales:
+Copia `.env.example` a `backend/.env`. Variables principales:
 
 | Variable | Valor por defecto | Descripción |
 |----------|-------------------|-------------|
-| `USE_MOCKS` | `true` | Activa los servicios mock (fase actual) |
+| `USE_MOCKS` | `true` | `false` activa el agente real en el módulo chat |
 | `DATABASE_URL` | `postgresql+asyncpg://tdai:tdai_pass@localhost:5432/tdai_db` | Conexión a PostgreSQL |
 | `REDIS_URL` | `redis://localhost:6379/0` | Caché / sesiones (Valkey) |
 | `CELERY_BROKER_URL` | `redis://localhost:6379/1` | Broker de Celery (Valkey) |
 | `CELERY_RESULT_BACKEND` | `redis://localhost:6379/2` | Backend de resultados de Celery (Valkey) |
+| `LLM_BASE_URL` | `http://localhost:11434/v1` | URL del proveedor LLM (Ollama, vLLM, OpenAI…) |
+| `LLM_MODEL_NAME` | `qwen3:8b` | Modelo LLM a usar |
+| `LLM_API_KEY` | `ollama` | Clave del proveedor (puede ser cualquier string con Ollama) |
+| `EMBEDDING_BASE_URL` | `http://localhost:11434/v1` | URL del proveedor de embeddings |
+| `EMBEDDING_MODEL_NAME` | `nomic-embed-text` | Modelo de embeddings |
+| `EMBEDDING_API_KEY` | `ollama` | Clave del proveedor de embeddings |
+| `TAVILY_API_KEY` | *(vacío)* | Clave para búsqueda web (https://tavily.com) |
+| `AMADEUS_API_KEY` | *(vacío)* | Clave Amadeus para vuelos (https://developers.amadeus.com) |
+| `AMADEUS_API_SECRET` | *(vacío)* | Secreto Amadeus |
 
 ---
 
@@ -86,8 +100,18 @@ Copia `.env.example` a `backend/.env`. Las variables principales:
 ### Backend
 
 ```bash
-# Servidor de desarrollo
+# Servidor modo mock (sin claves externas)
 uv run uvicorn app.main:app --reload --port 8080
+
+# Servidor con agente real
+USE_MOCKS=false uv run uvicorn app.main:app --reload --port 8080
+
+# Bootstrap del agente (ejecutar una vez, tras alembic upgrade head)
+uv run python -m scripts.setup_checkpointer
+uv run python -m scripts.seed_faqs
+
+# Smoke test del agente sin servidor HTTP
+USE_MOCKS=false uv run python -m scripts.smoke_agent
 
 # Worker de Celery
 uv run celery -A app.tasks.celery_app worker --loglevel=info
@@ -167,22 +191,23 @@ GET  /api/v1/dashboard/datasets/{id}   # Recupera dataset persistido
 
 ---
 
-## Herramientas del agente (fase 2)
+## Herramientas del agente
 
-El chatbot dispone de cuatro herramientas que se mostrarán como badges desplegables en la interfaz:
+El chatbot dispone de cuatro herramientas reales que se muestran como badges desplegables en la interfaz:
 
-| Herramienta | Descripción |
-|-------------|-------------|
-| `weather_search` | Consulta el tiempo atmosférico |
-| `web_search` | Búsqueda general en internet |
-| `travel_search` | Vuelos, hoteles y experiencias |
-| `faq_vector_search` | FAQs de monumentos desde ChromaDB |
+| Herramienta | Proveedor | Clave necesaria |
+|-------------|-----------|-----------------|
+| `weather_search` | Open-Meteo | — |
+| `web_search` | Tavily | `TAVILY_API_KEY` |
+| `travel_search` | Amadeus self-service | `AMADEUS_API_KEY` + `AMADEUS_API_SECRET` |
+| `faq_vector_search` | ChromaDB RAG + embeddings | `EMBEDDING_*` vars |
 
 ---
 
 ## Roadmap
 
-- **Fase 1 (actual):** Mock-first — interfaces completas con datos simulados
-- **Fase 2:** Agente real (LangGraph/LlamaIndex), extracción PDF con LLM, Celery async, ChromaDB embeddings
-- **Fase 3:** Authentik (OIDC), Traefik (TLS), NGINX (load balancer), migraciones Alembic iniciales
+- **Fase 1:** Mock-first — interfaces completas con datos simulados ✅
+- **Fase 2 chat:** Agente real (LangGraph + LangChain v1), cuatro herramientas, ChromaDB RAG ✅
+- **Fase 2 PDF/Dashboard:** Extracción PDF con LLM, Celery async, persistencia
+- **Fase 3:** Authentik (OIDC), Traefik (TLS), NGINX (load balancer)
 - **Fase 4:** Tests (Vitest + pytest), OpenTelemetry, logging estructurado
