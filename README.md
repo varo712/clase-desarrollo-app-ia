@@ -2,7 +2,7 @@
 
 Plataforma web de asistencia turística con tres módulos independientes: un chatbot agente con herramientas de búsqueda, un extractor de entidades nombradas desde PDFs y un dashboard interactivo para datos CSV.
 
-**Fase 2 completada para el módulo Chat** — el agente real está operativo con LangGraph + LangChain v1. PDF y Dashboard siguen usando mocks.
+**Fase 2 completada:** agente Chat real operativo (LangGraph + LangChain v1) y extractor PDF real con OCR y entidades configurables. Dashboard sigue usando mocks.
 
 ---
 
@@ -11,7 +11,7 @@ Plataforma web de asistencia turística con tres módulos independientes: un cha
 | Módulo | Ruta | Descripción |
 |--------|------|-------------|
 | **Chat Agente** | `/chat` | Chatbot conversacional que puede consultar el tiempo, buscar en internet, buscar vuelos/hoteles y recuperar FAQs de monumentos desde una base de datos vectorial |
-| **Extractor PDF** | `/pdf` | Sube un PDF y extrae entidades nombradas (lugares, monumentos, personas, fechas, organizaciones, eventos) |
+| **Extractor PDF** | `/pdf` | Sube un PDF, define los tipos de entidad que quieres extraer y obtén los resultados. Detecta texto extraíble (pdfplumber) o usa OCR (Tesseract / VLM vía Ollama) para documentos escaneados |
 | **Dashboard CSV** | `/dashboard` | Sube un CSV y genera gráficas interactivas configurables (barras, líneas, pastel, dispersión, área) |
 
 ---
@@ -22,7 +22,9 @@ Plataforma web de asistencia turística con tres módulos independientes: un cha
 
 **Backend:** FastAPI · Pydantic v2 · SQLAlchemy 2 async · Alembic · Celery 5 · Python 3.12+
 
-**Infraestructura:** PostgreSQL 16 · Valkey 9 (Redis-compatible) · ChromaDB
+**Infraestructura:** PostgreSQL 16 · Valkey 9 (Redis-compatible) · ChromaDB · Ollama
+
+**OCR:** pdfplumber · Tesseract (pytesseract + pdf2image) · modelos VLM multimodales vía Ollama
 
 ---
 
@@ -31,6 +33,8 @@ Plataforma web de asistencia turística con tres módulos independientes: un cha
 - [uv](https://docs.astral.sh/uv/) ≥ 0.4
 - [pnpm](https://pnpm.io/) ≥ 9
 - [Docker](https://www.docker.com/) con Compose v2
+- [Ollama](https://ollama.com/) (para LLM, embeddings y OCR con VLM)
+- `tesseract-ocr` + `tesseract-ocr-spa` + `poppler-utils` (para OCR con Tesseract)
 
 ---
 
@@ -42,7 +46,7 @@ Plataforma web de asistencia turística con tres módulos independientes: un cha
 docker compose up -d
 ```
 
-Levanta PostgreSQL (`:5432`), Valkey (`:6379`) y ChromaDB (`:8000`).
+Levanta PostgreSQL (`:5432`), Valkey (`:6379`), ChromaDB (`:8000`) y Ollama (`:11434`).
 
 ### 2. Backend
 
@@ -54,6 +58,9 @@ uv run alembic upgrade head
 uv run python -m scripts.setup_checkpointer   # crea tablas de LangGraph (una vez)
 uv run python -m scripts.seed_faqs            # puebla ChromaDB con FAQs turísticas (una vez)
 USE_MOCKS=false uv run uvicorn app.main:app --reload --port 8080
+
+# Worker de Celery (necesario para extracción PDF en tiempo real)
+USE_MOCKS=false uv run celery -A app.tasks.celery_app worker --loglevel=info
 ```
 
 API disponible en `http://localhost:8080`. Documentación interactiva en `http://localhost:8080/docs`.
@@ -78,7 +85,7 @@ Copia `.env.example` a `backend/.env`. Variables principales:
 
 | Variable | Valor por defecto | Descripción |
 |----------|-------------------|-------------|
-| `USE_MOCKS` | `true` | `false` activa el agente real en el módulo chat |
+| `USE_MOCKS` | `true` | `false` activa el agente real (chat) y el extractor PDF real |
 | `DATABASE_URL` | `postgresql+asyncpg://tdai:tdai_pass@localhost:5432/tdai_db` | Conexión a PostgreSQL |
 | `REDIS_URL` | `redis://localhost:6379/0` | Caché / sesiones (Valkey) |
 | `CELERY_BROKER_URL` | `redis://localhost:6379/1` | Broker de Celery (Valkey) |
@@ -92,6 +99,8 @@ Copia `.env.example` a `backend/.env`. Variables principales:
 | `TAVILY_API_KEY` | *(vacío)* | Clave para búsqueda web (https://tavily.com) |
 | `AMADEUS_API_KEY` | *(vacío)* | Clave Amadeus para vuelos (https://developers.amadeus.com) |
 | `AMADEUS_API_SECRET` | *(vacío)* | Secreto Amadeus |
+| `VLM_OCR_MODEL` | `glm4v` | Modelo Ollama para OCR con VLM (debe soportar visión) |
+| `PDF_UPLOAD_DIR` | `/tmp/tdai_uploads` | Directorio temporal para PDFs subidos (lo usa Celery) |
 
 ---
 
@@ -151,12 +160,12 @@ docker compose logs -f      # ver logs
 ├── backend/
 │   ├── app/
 │   │   ├── api/v1/          # Routers: chat.py, pdf.py, dashboard.py
-│   │   ├── agents/          # travel_agent.py (stub — fase 2)
+│   │   ├── agents/          # travel_agent.py (LangGraph ReAct)
 │   │   ├── core/            # config.py, database.py
 │   │   ├── models/          # Modelos SQLAlchemy
 │   │   ├── schemas/         # Schemas Pydantic (request/response)
-│   │   ├── services/        # mock_*_service.py
-│   │   └── tasks/           # celery_app.py
+│   │   ├── services/        # mock_*_service.py · pdf_service.py (pipeline OCR/LLM)
+│   │   └── tasks/           # celery_app.py · pdf_tasks.py
 │   └── alembic/             # Migraciones de BD
 ├── frontend/
 │   └── src/
@@ -182,8 +191,8 @@ Todos los endpoints bajo `/api/v1`. Con `USE_MOCKS=true` los datos son simulados
 POST /api/v1/chat/message              # Envía mensaje al agente
 GET  /api/v1/chat/sessions/{id}        # Recupera historial de sesión
 
-POST /api/v1/pdf/extract               # Sube PDF y extrae entidades
-GET  /api/v1/pdf/{job_id}              # Consulta estado de extracción
+POST /api/v1/pdf/extract               # Sube PDF con lista de entity_types y ocr_engine; devuelve job_id (HTTP 202)
+GET  /api/v1/pdf/{job_id}              # Consulta estado del job (pending → processing → done/failed)
 
 POST /api/v1/dashboard/parse           # Sube CSV e infiere columnas
 GET  /api/v1/dashboard/datasets/{id}   # Recupera dataset persistido
@@ -204,10 +213,42 @@ El chatbot dispone de cuatro herramientas reales que se muestran como badges des
 
 ---
 
+## Extractor PDF — funcionamiento
+
+El módulo `/pdf` soporta dos modos según el contenido del PDF:
+
+| Situación | Motor |
+|-----------|-------|
+| PDF con texto extraíble | **pdfplumber** (directo, sin OCR) |
+| PDF escaneado o mayoritariamente imágenes | **Tesseract** (ligero, CPU) o **VLM vía Ollama** (calidad superior, más lento) |
+
+El usuario define en la UI los tipos de entidad que quiere extraer (p. ej. `HOTEL`, `CIUDAD`, `PRECIO`) y elige el motor OCR. El backend procesa el documento de forma **asíncrona** (Celery worker), y el frontend hace **polling** cada 2 s hasta que el job llega a estado `done` o `failed`.
+
+Las entidades extraídas son editables directamente en la tabla de resultados (edición inline solo en cliente).
+
+### Pre-requisitos para OCR con Tesseract
+
+```bash
+# Debian / Ubuntu
+sudo apt install tesseract-ocr tesseract-ocr-spa poppler-utils
+
+# Arch / CachyOS
+sudo pacman -S tesseract tesseract-data-spa poppler
+```
+
+### Pre-requisito para OCR con VLM
+
+```bash
+ollama pull glm4v   # o el modelo configurado en VLM_OCR_MODEL
+```
+
+---
+
 ## Roadmap
 
 - **Fase 1:** Mock-first — interfaces completas con datos simulados ✅
 - **Fase 2 chat:** Agente real (LangGraph + LangChain v1), cuatro herramientas, ChromaDB RAG ✅
-- **Fase 2 PDF/Dashboard:** Extracción PDF con LLM, Celery async, persistencia
+- **Fase 2 PDF:** Extractor real con pdfplumber / Tesseract / VLM, Celery async, tipos configurables ✅
+- **Fase 2 Dashboard:** Extracción y persistencia de datasets CSV
 - **Fase 3:** Authentik (OIDC), Traefik (TLS), NGINX (load balancer)
 - **Fase 4:** Tests (Vitest + pytest), OpenTelemetry, logging estructurado
